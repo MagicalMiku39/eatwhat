@@ -40,6 +40,21 @@
     toastTimer = setTimeout(() => (t.hidden = true), 2500);
   }
 
+  /**
+   * 输入框按回车时执行 fn。
+   * 注意：不能写成 onkeydown = (e) => e.key === 'Enter' && fn() ——
+   * 非回车键时返回 false，浏览器会把按键取消掉（退格、删除、字母全失效）。
+   * 中文输入法选词时按的回车（isComposing）也不算。
+   */
+  function onEnter(input, fn) {
+    input.addEventListener('keydown', (e) => {
+      if (e.key === 'Enter' && !e.isComposing && e.keyCode !== 229) {
+        e.preventDefault();
+        fn();
+      }
+    });
+  }
+
   function el(tag, props = {}, children = []) {
     const e = document.createElement(tag);
     Object.assign(e, props);
@@ -368,14 +383,62 @@
       box.appendChild(el);
     }
     if (p.lng && p.lat) {
-      const a = document.createElement('a');
-      a.href = `https://uri.amap.com/marker?position=${p.lng},${p.lat}&name=${encodeURIComponent(p.name)}`;
-      a.target = '_blank';
-      a.rel = 'noopener';
-      a.textContent = '用高德地图导航 →';
-      box.appendChild(a);
+      // 近的默认步行，远一点默认骑行
+      const best = Number(p.distance) > 1200 ? 'ride' : 'walk';
+      const nav = el('div', { className: 'nav-btns' });
+      for (const [mode, label] of [['walk', '🚶 步行'], ['ride', '🚲 骑行'], ['car', '🚗 驾车']]) {
+        const b = el('button', { className: mode === best ? '' : 'ghost', textContent: label });
+        b.onclick = () => openNav(p, mode);
+        nav.append(b);
+      }
+      box.append(el('p', { className: 'muted small nav-tip', textContent: '用高德地图导航：' }), nav);
     }
     box.hidden = false;
+  }
+
+  // ---------- 导航 ----------
+  // 手机：先直接调起高德 App；没装（页面没被切走）就退回高德网页版。
+  // 微信里会拦截 App 跳转，直接用网页版（网页会引导「在浏览器打开」再调起 App）。
+  const UA = navigator.userAgent;
+  const IS_WECHAT = /MicroMessenger/i.test(UA);
+  const IS_IOS = /iPhone|iPad|iPod/i.test(UA) || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
+  const IS_ANDROID = /Android/i.test(UA);
+  // 高德 App 的出行方式编号：0 驾车、2 步行、3 骑行
+  const APP_MODE = { car: 0, walk: 2, ride: 3 };
+
+  function navUrls(p, mode) {
+    const name = encodeURIComponent(p.name);
+    // 坐标本来就是高德坐标系（GCJ-02）：App 里 dev=0，网页里 coordinate=gaode，都不再偏移
+    const q = `sourceApplication=eatwhat&dlat=${p.lat}&dlon=${p.lng}&dname=${name}&dev=0&t=${APP_MODE[mode]}`;
+    return {
+      app: IS_IOS ? `iosamap://path?${q}` : `amapuri://route/plan/?${q}`,
+      web: `https://uri.amap.com/navigation?to=${p.lng},${p.lat},${name}&mode=${mode}&coordinate=gaode&callnative=1&src=eatwhat`,
+    };
+  }
+
+  function openNav(p, mode) {
+    const { app, web } = navUrls(p, mode);
+    if (IS_WECHAT || !(IS_IOS || IS_ANDROID)) {
+      // 电脑：新标签页打开网页导航；微信：当前页打开
+      if (IS_WECHAT) location.href = web;
+      else window.open(web, '_blank', 'noopener');
+      return;
+    }
+    // 调起成功时页面会被切到后台；1.5 秒后还在前台，说明没装高德，退回网页版
+    let left = false;
+    const markLeft = () => {
+      if (document.hidden) left = true;
+    };
+    document.addEventListener('visibilitychange', markLeft);
+    window.addEventListener('pagehide', markLeft);
+    window.addEventListener('blur', markLeft);
+    setTimeout(() => {
+      document.removeEventListener('visibilitychange', markLeft);
+      window.removeEventListener('pagehide', markLeft);
+      window.removeEventListener('blur', markLeft);
+      if (!left && !document.hidden) location.href = web;
+    }, 1500);
+    location.href = app;
   }
 
   async function spin() {
@@ -541,10 +604,10 @@
     $('minRating').onchange = loadWheel;
     $('btnReshuffle').onclick = loadWheel;
     $('btnFavSearch').onclick = searchFavorites;
-    $('favInput').onkeydown = (e) => e.key === 'Enter' && searchFavorites();
+    onEnter($('favInput'), searchFavorites);
     $('btnLocate').onclick = locate;
     $('btnAddr').onclick = useAddress;
-    $('addrInput').onkeydown = (e) => e.key === 'Enter' && useAddress();
+    onEnter($('addrInput'), useAddress);
     $('btnSpin').onclick = spin;
     $('btnBuy').onclick = openPay;
     $('btnClaim').onclick = () => orderAction('claim');

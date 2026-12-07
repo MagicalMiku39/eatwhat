@@ -159,7 +159,10 @@
     store.set(token);
     start();
   };
-  $('tokenInput').onkeydown = (e) => e.key === 'Enter' && $('btnLogin').click();
+  // 只处理回车；不要用 onkeydown 返回 false 的写法，那会把退格等按键都取消掉
+  $('tokenInput').addEventListener('keydown', (e) => {
+    if (e.key === 'Enter' && !e.isComposing) $('btnLogin').click();
+  });
   $('btnLogout').onclick = () => {
     token = '';
     store.set('');
