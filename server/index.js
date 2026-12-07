@@ -108,11 +108,17 @@ async function readJson(req) {
     chunks.push(c);
   }
   if (!chunks.length) return {};
+  let body;
   try {
-    return JSON.parse(Buffer.concat(chunks).toString('utf8'));
+    body = JSON.parse(Buffer.concat(chunks).toString('utf8'));
   } catch {
     throw new HttpError(400, 'bad_json', '请求格式错误');
   }
+  // 只接受 JSON 对象；null、数字、字符串、数组都按格式错误处理
+  if (!body || typeof body !== 'object' || Array.isArray(body)) {
+    throw new HttpError(400, 'bad_json', '请求格式错误');
+  }
+  return body;
 }
 
 function parseLoc(body) {
@@ -168,7 +174,10 @@ async function buildWheel(id, loc) {
   });
   const favIn = favorites.filter((f) => !f.reason);
   const favIds = new Set(favorites.map((f) => f.id));
-  const candidates = pool.filter((p) => !favIds.has(p.id) && ratingOf(p) >= loc.minRating);
+  // 候选池可能是附近别人查询时缓存的：距离和范围一律按「这个用户自己的位置」重新算
+  const candidates = pool
+    .map((p) => ({ ...p, distance: Math.round(distanceM(loc.lng, loc.lat, p.lng, p.lat)) }))
+    .filter((p) => p.distance <= loc.radius && !favIds.has(p.id) && ratingOf(p) >= loc.minRating);
   const randoms = shuffle([...candidates]).slice(0, favIn.length || MAX_SLICES);
   const slices = shuffle([
     ...favIn.map((f) => ({ ...pickFields(f), fav: true })),

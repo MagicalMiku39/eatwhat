@@ -86,7 +86,8 @@
       return;
     }
     for (const o of orders) {
-      const open = o.status === 'pending' || o.status === 'claimed';
+      // expired = 用户 30 分钟内没点「我已付款」；可能其实付了钱只是忘了点，管理员仍可手动确认
+      const open = o.status === 'pending' || o.status === 'claimed' || o.status === 'expired';
       const times = [`下单 ${fmt(o.createdAt)}`];
       if (o.claimedAt) times.push(`称已付 ${fmt(o.claimedAt)}`);
       if (o.handledAt && !open) times.push(`处理 ${fmt(o.handledAt)}`);

@@ -11,6 +11,8 @@
     favLimit: 10,
     rotation: 0,
     spinning: false,
+    wheelLoading: false, // 正在组新的一盘：这期间不能转，否则会用旧盘抽、新盘显示
+    reloadAfterSpin: false, // 转动中改了筛选/常去的店，转完后补一次加载
     status: null,
     order: null,
   };
@@ -186,8 +188,14 @@
   // 组一盘（服务端决定盘面）。连续切换筛选时只认最后一次的结果
   let wheelSeq = 0;
   async function loadWheel() {
-    if (!state.loc || state.spinning) return;
+    if (!state.loc) return;
+    // 转动中不能换盘（会让指针和结果对不上），记下来，转完再加载
+    if (state.spinning) {
+      state.reloadAfterSpin = true;
+      return;
+    }
     const seq = ++wheelSeq;
+    setWheelLoading(true);
     $('wheelInfo').textContent = '加载中…';
     try {
       const data = await api('POST', '/api/wheel', locParams());
@@ -202,8 +210,15 @@
       state.slices = [];
       $('wheelInfo').textContent = e.message;
       $('btnReshuffle').hidden = true;
+    } finally {
+      if (seq === wheelSeq) setWheelLoading(false);
     }
     draw();
+  }
+
+  function setWheelLoading(on) {
+    state.wheelLoading = on;
+    $('btnSpin').disabled = on || state.spinning;
   }
 
   function renderWheelInfo(d) {
@@ -336,15 +351,23 @@
     loadWheel();
   }
 
+  // 每次「定位」或「用此地址」都会让之前还没返回的位置结果作废，以最后一次操作为准
+  let locSeq = 0;
+
   function locate() {
     if (!navigator.geolocation) {
       $('locLabel').textContent = '浏览器不支持定位，请输入地址';
       return;
     }
+    const seq = ++locSeq;
     $('locLabel').textContent = '定位中…';
     navigator.geolocation.getCurrentPosition(
-      (p) => setLoc({ lng: p.coords.longitude, lat: p.coords.latitude, coord: 'wgs84', label: '当前位置' }),
+      (p) => {
+        if (seq !== locSeq) return; // 用户已经手动输入了地址，不再覆盖
+        setLoc({ lng: p.coords.longitude, lat: p.coords.latitude, coord: 'wgs84', label: '当前位置' });
+      },
       (err) => {
+        if (seq !== locSeq) return;
         $('locLabel').textContent = '定位失败（需 HTTPS/授权），请输入地址';
         console.warn(err);
       },
@@ -355,8 +378,10 @@
   async function useAddress() {
     const address = $('addrInput').value.trim();
     if (!address) return toast('请输入地址');
+    const seq = ++locSeq;
     try {
       const g = await api('GET', '/api/geocode?address=' + encodeURIComponent(address));
+      if (seq !== locSeq) return;
       setLoc({ lng: g.lng, lat: g.lat, coord: 'gcj02', label: g.label });
     } catch (e) {
       toast(e.message);
@@ -444,6 +469,7 @@
   async function spin() {
     if (state.spinning) return;
     if (!state.loc) return toast('请先定位或输入地址');
+    if (state.wheelLoading) return toast('转盘还在加载，稍等一下');
     if (!state.slices.length || !state.wheelId) return toast('附近没有可转的餐厅');
     state.spinning = true;
     $('btnSpin').disabled = true;
@@ -465,7 +491,11 @@
       } else toast(e.message);
     } finally {
       state.spinning = false;
-      $('btnSpin').disabled = false;
+      $('btnSpin').disabled = state.wheelLoading;
+      if (state.reloadAfterSpin) {
+        state.reloadAfterSpin = false;
+        loadWheel();
+      }
     }
   }
 
@@ -592,7 +622,6 @@
       b.className = 'chip' + (c.key === state.category ? ' on' : '');
       b.textContent = c.name;
       b.onclick = () => {
-        if (state.spinning) return;
         state.category = c.key;
         chips.querySelectorAll('.chip').forEach((x) => x.classList.toggle('on', x === b));
         loadWheel();

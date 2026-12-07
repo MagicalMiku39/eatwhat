@@ -23,6 +23,10 @@ const PAGE_SIZE = 25;
 const MAX_PAGES = 3; // 每次建池最多调几次接口（个人 Key QPS 很低）
 
 const CACHE_TTL = 30 * 60 * 1000;
+// 缓存按「经纬度保留 3 位小数」分格（约 100 米），同一格里的人共用一份候选池。
+// 格子对角线约 140 米，所以抓取时多抓 150 米，保证格子里任何位置的人，自己范围内的店都在池子里；
+// 精确的距离和范围判断由组盘时按每个人自己的位置再算（见 server/index.js buildWheel）。
+const CELL_MARGIN = 150;
 const cache = new Map();
 
 export function shuffle(arr) {
@@ -176,7 +180,8 @@ async function fetchPool({ lng, lat, radius, category }, ck) {
 
   const cat = CATEGORIES[category] || CATEGORIES.all;
   const seen = new Map();
-  const fetchPage = async (page, at = { lng, lat, radius }) => {
+  const reach = radius + CELL_MARGIN;
+  const fetchPage = async (page, at = { lng, lat, radius: reach }) => {
     const data = await amapGet('/v3/place/around', {
       location: `${at.lng.toFixed(6)},${at.lat.toFixed(6)}`,
       radius: String(Math.round(at.radius)),
@@ -193,7 +198,7 @@ async function fetchPool({ lng, lat, radius, category }, ck) {
       if (cat.filter && !cat.filter.test(p.name)) continue;
       const poi = mapPoi(p);
       poi.distance = Math.round(distanceM(lng, lat, poi.lng, poi.lat)); // 统一按用户位置算距离
-      if (poi.distance > radius) continue;
+      if (poi.distance > reach) continue;
       seen.set(p.id, poi);
     }
     return Number(data.count) || 0;
