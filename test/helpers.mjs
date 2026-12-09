@@ -13,9 +13,31 @@ export const ADMIN_TOKEN = 'test-admin-token';
 export const LOC = { lng: 116.458443, lat: 39.912666, coord: 'gcj02', radius: 1000, category: 'all', minRating: 0 };
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
-/** 启动服务。extraEnv 覆盖默认配置。返回 { base, port, stop(), log() } */
+/** 让系统分配一个空闲端口（随便挑的端口可能落在 Windows 保留的端口段里，监听会被拒绝） */
+function freePort() {
+  return new Promise((resolve, reject) => {
+    const s = net.createServer();
+    s.once('error', reject);
+    s.listen(0, () => {
+      const { port } = s.address();
+      s.close(() => resolve(port));
+    });
+  });
+}
+
+/** 启动服务。extraEnv 覆盖默认配置。返回 { base, port, stop(), log() }。端口偶尔被抢占时自动重试 */
 export async function startServer(extraEnv = {}) {
-  const port = 40000 + Math.floor(Math.random() * 20000);
+  for (let attempt = 1; ; attempt++) {
+    try {
+      return await startOnce(extraEnv);
+    } catch (e) {
+      if (attempt >= 3 || !/EADDRINUSE|EACCES/.test(e.message)) throw e;
+    }
+  }
+}
+
+async function startOnce(extraEnv) {
+  const port = await freePort();
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'eatwhat-test-'));
   const env = {
     ...process.env,
@@ -40,7 +62,10 @@ export async function startServer(extraEnv = {}) {
   child.stderr.on('data', (d) => (log += d));
   const base = `http://127.0.0.1:${port}`;
   for (let i = 0; i < 100; i++) {
-    if (child.exitCode !== null) throw new Error(`server exited early:\n${log}`);
+    if (child.exitCode !== null) {
+      fs.rmSync(dir, { recursive: true, force: true });
+      throw new Error(`server exited early:\n${log}`);
+    }
     try {
       await fetch(base + '/ca.crt'); // 任意请求，能连上就说明起来了（不走 /api，不占限流额度）
       return {
@@ -70,7 +95,7 @@ export async function startServer(extraEnv = {}) {
  */
 export function client(base, ip = '10.1.0.1') {
   let cookie = '';
-  return async (method, p, { body, headers = {}, xffPrefix = '' } = {}) => {
+  const call = async (method, p, { body, headers = {}, xffPrefix = '' } = {}) => {
     const res = await fetch(base + p, {
       method,
       headers: {
@@ -85,6 +110,9 @@ export function client(base, ip = '10.1.0.1') {
     if (sc) cookie = sc.split(';')[0];
     return { status: res.status, headers: res.headers, data: await res.json().catch(() => null) };
   };
+  call.cookie = () => cookie;
+  call.ip = ip;
+  return call;
 }
 
 export const admin = (base, ip = '10.9.9.9') => {
@@ -110,4 +138,43 @@ export async function spinOnce(call, loc = LOC) {
   const w = await call('POST', '/api/wheel', { body: loc });
   if (w.status !== 200) return w;
   return call('POST', '/api/spin', { body: { wheelId: w.data.wheelId } });
+}
+
+/** 订阅房间的 SSE 推送。返回 { status, contentType, events(收到的状态), closed, last(), close() } */
+export async function sse(base, call, code) {
+  const ac = new AbortController();
+  const res = await fetch(`${base}/api/rooms/${code}/events`, {
+    headers: { cookie: call.cookie(), 'x-forwarded-for': call.ip },
+    signal: ac.signal,
+  });
+  const out = { status: res.status, contentType: res.headers.get('content-type'), events: [], closed: false };
+  out.last = () => out.events[out.events.length - 1];
+  out.close = () => ac.abort();
+  if (res.status !== 200) return out;
+  (async () => {
+    const dec = new TextDecoder();
+    let buf = '';
+    try {
+      for await (const chunk of res.body) {
+        buf += dec.decode(chunk, { stream: true });
+        let i;
+        while ((i = buf.indexOf('\n\n')) >= 0) {
+          const block = buf.slice(0, i);
+          buf = buf.slice(i + 2);
+          if (block.startsWith('event: closed')) out.closed = true;
+          else if (block.startsWith('data: ')) out.events.push(JSON.parse(block.slice(6)));
+        }
+      }
+    } catch {}
+  })();
+  return out;
+}
+
+/** 等到 cond() 为真（最多 ms 毫秒） */
+export async function until(cond, ms = 3000) {
+  for (const t0 = Date.now(); Date.now() - t0 < ms; ) {
+    if (cond()) return true;
+    await sleep(30);
+  }
+  return Boolean(cond());
 }

@@ -35,6 +35,15 @@ db.exec(`
     PRIMARY KEY (device, poi_id)
   );
   CREATE INDEX IF NOT EXISTS idx_spin_logs_device ON spin_logs (device, day);
+  CREATE TABLE IF NOT EXISTS profiles (
+    device TEXT PRIMARY KEY, nickname TEXT NOT NULL, updated_at INTEGER NOT NULL
+  );
+  -- 今天大家吃什么：每台设备每天一条（以最后一次为准）
+  CREATE TABLE IF NOT EXISTS plans (
+    day TEXT NOT NULL, device TEXT NOT NULL, nickname TEXT NOT NULL,
+    poi_id TEXT NOT NULL, poi TEXT NOT NULL, source TEXT NOT NULL, updated_at INTEGER NOT NULL,
+    PRIMARY KEY (day, device)
+  );
 `);
 
 // 旧库迁移：补上新加的列
@@ -252,3 +261,47 @@ export function addBlocked(device, poiId) {
 }
 
 export const removeBlocked = (device, poiId) => q.blockDel.run(device, poiId).changes > 0;
+
+// ---- 昵称 ----
+const pq = {
+  getNick: db.prepare('SELECT nickname FROM profiles WHERE device = ?'),
+  setNick: db.prepare(
+    'INSERT INTO profiles (device, nickname, updated_at) VALUES (?, ?, ?) ON CONFLICT(device) DO UPDATE SET nickname = excluded.nickname, updated_at = excluded.updated_at'
+  ),
+  delNick: db.prepare('DELETE FROM profiles WHERE device = ?'),
+  upsertPlan: db.prepare(
+    'INSERT INTO plans (day, device, nickname, poi_id, poi, source, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?) ' +
+      'ON CONFLICT(day, device) DO UPDATE SET nickname = excluded.nickname, poi_id = excluded.poi_id, poi = excluded.poi, source = excluded.source, updated_at = excluded.updated_at'
+  ),
+  delPlan: db.prepare('DELETE FROM plans WHERE day = ? AND device = ?'),
+  listPlans: db.prepare('SELECT * FROM plans WHERE day = ? ORDER BY updated_at DESC LIMIT 1000'),
+  planPoi: db.prepare('SELECT poi FROM plans WHERE day = ? AND poi_id = ? LIMIT 1'),
+};
+
+export const getNickname = (device) => pq.getNick.get(device)?.nickname || '';
+
+/** 设置昵称；传空字符串表示清除（同时把今天的计划撤下，不再公开） */
+export function setNickname(device, nickname, day) {
+  if (!nickname) {
+    pq.delNick.run(device);
+    pq.delPlan.run(day, device);
+    return;
+  }
+  pq.setNick.run(device, nickname, Date.now());
+}
+
+// ---- 今天大家吃什么 ----
+/** 记下这台设备今天要去的店。没设昵称（不公开）的不记 */
+export function upsertPlan(day, device, poi, source) {
+  const nickname = getNickname(device);
+  if (!nickname) return false;
+  pq.upsertPlan.run(day, device, nickname, poi.id, JSON.stringify(poi), source, Date.now());
+  return true;
+}
+export const deletePlan = (day, device) => pq.delPlan.run(day, device).changes > 0;
+export const listPlans = (day) => pq.listPlans.all(day).map((r) => ({ ...r, poi: JSON.parse(r.poi) }));
+/** 今天榜单上出现过的店（「我也去」只能选榜单上的店） */
+export const planPoi = (day, poiId) => {
+  const r = pq.planPoi.get(day, poiId);
+  return r ? JSON.parse(r.poi) : null;
+};

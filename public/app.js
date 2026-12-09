@@ -1,6 +1,5 @@
 (() => {
   const $ = (id) => document.getElementById(id);
-  const COLORS = ['#fb923c', '#fbbf24', '#a3e635', '#34d399', '#22d3ee', '#60a5fa', '#a78bfa', '#f472b6', '#f87171', '#fcd34d', '#4ade80', '#38bdf8'];
   const REASON = { out_of_range: '不在当前范围内', category: '不属于当前类别' };
 
   const state = {
@@ -9,172 +8,22 @@
     wheelId: null, // 服务端组好的这一盘；转的时候只从这一盘里抽
     slices: [],
     favLimit: 10,
-    rotation: 0,
     spinning: false,
     wheelLoading: false, // 正在组新的一盘：这期间不能转，否则会用旧盘抽、新盘显示
     reloadAfterSpin: false, // 转动中改了筛选/常去的店，转完后补一次加载
     wheelStale: false, // 刚转完：下次转之前先换一盘（避开刚转到的店）
     status: null,
     order: null,
+    nickname: '',
   };
 
-  // ---------- 工具 ----------
-  async function api(method, url, body) {
-    const res = await fetch(url, {
-      method,
-      headers: body ? { 'Content-Type': 'application/json' } : undefined,
-      body: body ? JSON.stringify(body) : undefined,
-    });
-    const data = await res.json().catch(() => ({}));
-    if (!res.ok) {
-      const err = new Error(data.message || '请求失败');
-      err.code = data.error;
-      throw err;
-    }
-    return data;
-  }
+  // ---------- 工具（见 common.js）----------
+  const { api, toast, onEnter, el, clip, renderPoi } = window.EatWhat;
 
-  let toastTimer;
-  function toast(msg) {
-    const t = $('toast');
-    t.textContent = msg;
-    t.hidden = false;
-    clearTimeout(toastTimer);
-    toastTimer = setTimeout(() => (t.hidden = true), 2500);
-  }
-
-  /**
-   * 输入框按回车时执行 fn。
-   * 注意：不能写成 onkeydown = (e) => e.key === 'Enter' && fn() ——
-   * 非回车键时返回 false，浏览器会把按键取消掉（退格、删除、字母全失效）。
-   * 中文输入法选词时按的回车（isComposing）也不算。
-   */
-  function onEnter(input, fn) {
-    input.addEventListener('keydown', (e) => {
-      if (e.key === 'Enter' && !e.isComposing && e.keyCode !== 229) {
-        e.preventDefault();
-        fn();
-      }
-    });
-  }
-
-  function el(tag, props = {}, children = []) {
-    const e = document.createElement(tag);
-    Object.assign(e, props);
-    for (const c of children) e.append(c);
-    return e;
-  }
-
-  const shuffle = (a) => {
-    a = [...a];
-    for (let i = a.length - 1; i > 0; i--) {
-      const j = Math.floor(Math.random() * (i + 1));
-      [a[i], a[j]] = [a[j], a[i]];
-    }
-    return a;
-  };
-
-  // ---------- 转盘绘制 ----------
-  const canvas = $('wheel');
-  const ctx = canvas.getContext('2d');
-
-  function resizeCanvas() {
-    const size = canvas.clientWidth;
-    if (size < 20) return; // 页面隐藏/尚未布局时跳过，等 ResizeObserver 再触发
-    const dpr = window.devicePixelRatio || 1;
-    canvas.width = canvas.height = Math.round(size * dpr);
-    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
-    draw();
-  }
-
-  // 转盘上只显示主店名：去掉「(国贸店)」这类分店后缀
-  const clip = (s, n) => {
-    s = s.replace(/[（(].*$/, '').trim() || s;
-    return s.length > n ? s.slice(0, n - 1) + '…' : s;
-  };
-
-  function draw() {
-    const size = canvas.clientWidth;
-    if (size < 20) return;
-    const c = size / 2;
-    const r = c - 6;
-    ctx.clearRect(0, 0, size, size);
-    const n = state.slices.length;
-
-    ctx.save();
-    ctx.translate(c, c);
-    if (!n) {
-      ctx.beginPath();
-      ctx.arc(0, 0, r, 0, Math.PI * 2);
-      ctx.fillStyle = '#e7d9c8';
-      ctx.fill();
-      ctx.fillStyle = '#8a7968';
-      ctx.font = '16px sans-serif';
-      ctx.textAlign = 'center';
-      ctx.fillText('定位后即可开转', 0, 6);
-      ctx.restore();
-      return;
-    }
-    ctx.rotate(state.rotation);
-    const step = (Math.PI * 2) / n;
-    for (let i = 0; i < n; i++) {
-      const a0 = -Math.PI / 2 + i * step;
-      ctx.beginPath();
-      ctx.moveTo(0, 0);
-      ctx.arc(0, 0, r, a0, a0 + step);
-      ctx.closePath();
-      let ci = i % COLORS.length;
-      if (i === n - 1 && ci === 0 && n > 1) ci = 1; // 避免最后一格和第一格同色
-      ctx.fillStyle = COLORS[ci];
-      ctx.fill();
-      ctx.strokeStyle = '#fff';
-      ctx.lineWidth = 2;
-      ctx.stroke();
-
-      ctx.save();
-      ctx.rotate(a0 + step / 2);
-      ctx.textAlign = 'right';
-      ctx.fillStyle = '#3b2a1a';
-      const sl = state.slices[i];
-      ctx.font = `600 ${n > 12 ? 12 : n > 8 ? 13 : 15}px "PingFang SC","Microsoft YaHei",sans-serif`;
-      ctx.fillText((sl.fav ? '★' : '') + clip(sl.name, n > 12 ? 6 : 8), r - 14, 5);
-      ctx.restore();
-    }
-    ctx.restore();
-
-    ctx.beginPath();
-    ctx.arc(c, c, r, 0, Math.PI * 2);
-    ctx.strokeStyle = '#fff';
-    ctx.lineWidth = 6;
-    ctx.stroke();
-  }
-
-  /** 转到 index 号扇区中心（带随机抖动），返回 Promise */
-  function animateTo(index) {
-    return new Promise((resolve) => {
-      const n = state.slices.length;
-      const step = (Math.PI * 2) / n;
-      const jitter = (Math.random() - 0.5) * step * 0.7;
-      const target = -((index + 0.5) * step) + jitter; // 指针在正上方
-      const start = state.rotation;
-      const twoPi = Math.PI * 2;
-      const base = ((target - start) % twoPi + twoPi) % twoPi;
-      const delta = base + twoPi * (5 + Math.floor(Math.random() * 2));
-      const dur = 4800;
-      const t0 = performance.now();
-      const ease = (t) => 1 - Math.pow(1 - t, 4);
-      (function frame(now) {
-        const t = Math.min(1, (now - t0) / dur);
-        state.rotation = start + delta * ease(t);
-        draw();
-        if (t < 1) requestAnimationFrame(frame);
-        else {
-          state.rotation %= twoPi;
-          resolve();
-        }
-      })(t0);
-    });
-  }
+  // ---------- 转盘（绘制与动画见 common.js）----------
+  const wheel = window.EatWhat.createWheel($('wheel'), () => state.slices, '定位后即可开转');
+  const draw = () => wheel.draw();
+  const animateTo = (index) => wheel.animateTo(index);
 
   // ---------- 数据 ----------
   const locParams = () => ({
@@ -399,6 +248,7 @@
     state.loc = loc;
     $('locLabel').textContent = '📍 ' + loc.label;
     loadWheel();
+    loadBoard();
   }
 
   // 每次「定位」或「用此地址」都会让之前还没返回的位置结果作废，以最后一次操作为准
@@ -441,84 +291,13 @@
   // ---------- 转 ----------
   function showResult(p) {
     const box = $('result');
-    box.innerHTML = '';
-    const h = document.createElement('h2');
-    h.textContent = '🎉 ' + p.name;
-    box.appendChild(h);
-    const lines = [
-      p.fav && '★ 你常去的店',
-      [p.type, p.rating && '⭐' + p.rating, p.cost && '人均 ¥' + p.cost].filter(Boolean).join(' · '),
-      p.distance && `距离约 ${p.distance} 米`,
-      p.address,
-      p.tel && `电话：${p.tel}`,
-    ].filter(Boolean);
-    for (const l of lines) {
-      const el = document.createElement('p');
-      el.textContent = l;
-      box.appendChild(el);
-    }
-    if (p.lng && p.lat) {
-      // 近的默认步行，远一点默认骑行
-      const best = Number(p.distance) > 1200 ? 'ride' : 'walk';
-      const nav = el('div', { className: 'nav-btns' });
-      for (const [mode, label] of [['walk', '🚶 步行'], ['ride', '🚲 骑行'], ['car', '🚗 驾车']]) {
-        const b = el('button', { className: mode === best ? '' : 'ghost', textContent: label });
-        b.onclick = () => openNav(p, mode);
-        nav.append(b);
-      }
-      box.append(el('p', { className: 'muted small nav-tip', textContent: '用高德地图导航：' }), nav);
-    }
+    renderPoi(box, p);
     if (!p.fav) {
       const no = el('button', { className: 'link', textContent: '🚫 不想吃这家，以后别转到它' });
       no.onclick = () => block(p, no);
       box.append(el('div', { className: 'result-actions' }, [no]));
     }
     box.hidden = false;
-  }
-
-  // ---------- 导航 ----------
-  // 手机：先直接调起高德 App；没装（页面没被切走）就退回高德网页版。
-  // 微信里会拦截 App 跳转，直接用网页版（网页会引导「在浏览器打开」再调起 App）。
-  const UA = navigator.userAgent;
-  const IS_WECHAT = /MicroMessenger/i.test(UA);
-  const IS_IOS = /iPhone|iPad|iPod/i.test(UA) || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
-  const IS_ANDROID = /Android/i.test(UA);
-  // 高德 App 的出行方式编号：0 驾车、2 步行、3 骑行
-  const APP_MODE = { car: 0, walk: 2, ride: 3 };
-
-  function navUrls(p, mode) {
-    const name = encodeURIComponent(p.name);
-    // 坐标本来就是高德坐标系（GCJ-02）：App 里 dev=0，网页里 coordinate=gaode，都不再偏移
-    const q = `sourceApplication=eatwhat&dlat=${p.lat}&dlon=${p.lng}&dname=${name}&dev=0&t=${APP_MODE[mode]}`;
-    return {
-      app: IS_IOS ? `iosamap://path?${q}` : `amapuri://route/plan/?${q}`,
-      web: `https://uri.amap.com/navigation?to=${p.lng},${p.lat},${name}&mode=${mode}&coordinate=gaode&callnative=1&src=eatwhat`,
-    };
-  }
-
-  function openNav(p, mode) {
-    const { app, web } = navUrls(p, mode);
-    if (IS_WECHAT || !(IS_IOS || IS_ANDROID)) {
-      // 电脑：新标签页打开网页导航；微信：当前页打开
-      if (IS_WECHAT) location.href = web;
-      else window.open(web, '_blank', 'noopener');
-      return;
-    }
-    // 调起成功时页面会被切到后台；1.5 秒后还在前台，说明没装高德，退回网页版
-    let left = false;
-    const markLeft = () => {
-      if (document.hidden) left = true;
-    };
-    document.addEventListener('visibilitychange', markLeft);
-    window.addEventListener('pagehide', markLeft);
-    window.addEventListener('blur', markLeft);
-    setTimeout(() => {
-      document.removeEventListener('visibilitychange', markLeft);
-      window.removeEventListener('pagehide', markLeft);
-      window.removeEventListener('blur', markLeft);
-      if (!left && !document.hidden) location.href = web;
-    }, 1500);
-    location.href = app;
   }
 
   async function spin() {
@@ -539,6 +318,7 @@
       await animateTo(r.index);
       showResult(r.poi);
       state.wheelStale = true;
+      if (state.nickname) loadBoard(); // 公开了昵称：结果已进「今天大家吃什么」
       state.status = r.status;
       renderStatus();
     } catch (e) {
@@ -670,11 +450,136 @@
     await refreshStatus(); // 用最新状态，避免旧的 openOrder 把已取消的单又挂回来
   }
 
+  // ---------- 一起吃：昵称 / 组队 ----------
+  async function saveNickname() {
+    try {
+      const { nickname } = await api('POST', '/api/profile', { nickname: $('nickInput').value });
+      $('nickInput').value = nickname;
+      state.nickname = nickname;
+      toast(nickname ? `昵称已保存：${nickname}` : '已清除昵称，你的结果不再公开');
+      loadBoard();
+    } catch (e) {
+      toast(e.message);
+    }
+  }
+
+  function needNickname() {
+    if (state.nickname) return false;
+    toast('先设置一个昵称，大家才知道你是谁');
+    $('nickInput').focus();
+    return true;
+  }
+
+  async function createRoom() {
+    if (!state.loc) return toast('请先定位或输入地址');
+    if (needNickname()) return;
+    try {
+      const { code } = await api('POST', '/api/rooms', locParams());
+      location.href = '/room.html?code=' + encodeURIComponent(code);
+    } catch (e) {
+      toast(e.message);
+    }
+  }
+
+  function joinRoom() {
+    const code = $('roomCodeInput').value.trim().toUpperCase();
+    if (!/^[A-Z0-9]{5}$/.test(code)) return toast('房间码是 5 位字母或数字');
+    location.href = '/room.html?code=' + encodeURIComponent(code);
+  }
+
+  // ---------- 今天大家吃什么 ----------
+  let boardSeq = 0;
+  async function loadBoard() {
+    if (!state.loc) return;
+    const seq = ++boardSeq;
+    const q = new URLSearchParams({ lng: state.loc.lng, lat: state.loc.lat, coord: state.loc.coord });
+    try {
+      const data = await api('GET', '/api/plans?' + q);
+      if (seq === boardSeq) renderBoard(data);
+    } catch (e) {
+      if (seq === boardSeq) $('boardList').textContent = e.message;
+    }
+  }
+
+  function renderBoard({ groups, mine }) {
+    const box = $('boardList');
+    box.textContent = '';
+    if (!groups.length) {
+      box.append(
+        el('p', {
+          className: 'muted small',
+          textContent: state.nickname
+            ? '附近还没有人公开今天去哪吃。转一下，你就是第一个！'
+            : '附近还没有人公开今天去哪吃。设个昵称再转，同事就能看到你去哪了。',
+        })
+      );
+      return;
+    }
+    for (const g of groups) {
+      const isMine = mine && mine.poiId === g.poi.id;
+      const names = g.people.map((p) => (p.isMe ? '我' : p.nickname)).join('、');
+      const meta = [g.poi.distance !== '' && `${g.poi.distance} 米`, g.poi.rating && `⭐${g.poi.rating}`, g.poi.cost && `人均¥${g.poi.cost}`]
+        .filter(Boolean)
+        .join(' · ');
+      const btns = el('div', { className: 'btns' });
+      if (isMine) {
+        const cancel = el('button', { className: 'ghost small-btn', textContent: '不去了' });
+        cancel.onclick = () => cancelPlan();
+        btns.append(cancel);
+      } else {
+        const join = el('button', { className: 'small-btn', textContent: '我也去' });
+        join.onclick = () => joinPlan(g.poi);
+        btns.append(join);
+      }
+      const nav = el('button', { className: 'ghost small-btn', textContent: '导航' });
+      nav.onclick = () => window.EatWhat.openNav(g.poi, Number(g.poi.distance) > 1200 ? 'ride' : 'walk');
+      btns.append(nav);
+      const title = el('div', { className: 'item-name', textContent: `${g.poi.name}` });
+      if (isMine) title.append(el('span', { className: 'badge-me', textContent: '我去这家' }));
+      box.append(
+        el('div', { className: 'item' }, [
+          el('div', { className: 'item-main' }, [
+            title,
+            el('div', { className: 'people', textContent: `👥 ${g.people.length} 人：${names}` }),
+            meta && el('div', { className: 'muted small', textContent: meta }),
+          ].filter(Boolean)),
+          btns,
+        ])
+      );
+    }
+  }
+
+  async function joinPlan(poi) {
+    if (needNickname()) return;
+    try {
+      await api('POST', '/api/plans/join', { poiId: poi.id });
+      toast(`今天去「${clip(poi.name, 12)}」，已告诉大家`);
+      loadBoard();
+    } catch (e) {
+      toast(e.message);
+    }
+  }
+
+  async function cancelPlan() {
+    try {
+      await api('DELETE', '/api/plans/mine');
+      loadBoard();
+    } catch (e) {
+      toast(e.message);
+    }
+  }
+
   // ---------- 初始化 ----------
   async function init() {
     const meta = await api('GET', '/api/meta');
     state.status = meta;
     state.favLimit = meta.favLimit || 10;
+    api('GET', '/api/profile')
+      .then(({ nickname }) => {
+        state.nickname = nickname;
+        $('nickInput').value = nickname;
+      })
+      .catch(() => {});
     renderStatus();
 
     const chips = $('chips');
@@ -699,6 +604,14 @@
     $('btnLocate').onclick = locate;
     $('btnAddr').onclick = useAddress;
     onEnter($('addrInput'), useAddress);
+    $('btnNick').onclick = saveNickname;
+    onEnter($('nickInput'), saveNickname);
+    $('btnCreateRoom').onclick = createRoom;
+    $('btnJoinRoom').onclick = joinRoom;
+    onEnter($('roomCodeInput'), joinRoom);
+    $('btnBoardRefresh').onclick = loadBoard;
+    // 页面开着时每分钟刷新一次榜单（切到后台不刷）
+    setInterval(() => document.visibilityState === 'visible' && loadBoard(), 60e3);
     $('btnSpin').onclick = spin;
     $('btnBuy').onclick = openPay;
     $('btnClaim').onclick = () => orderAction('claim');
@@ -706,8 +619,6 @@
     $('btnPayCancel').onclick = cancelPay;
     $('btnPayClose').onclick = () => ($('payModal').hidden = true);
 
-    new ResizeObserver(resizeCanvas).observe(canvas);
-    resizeCanvas();
     locate();
   }
 

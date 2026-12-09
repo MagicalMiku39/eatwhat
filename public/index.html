@@ -82,6 +82,28 @@
     <button id="btnBuy" class="buy" hidden></button>
 
     <section class="card result" id="result" hidden></section>
+
+    <section class="card team">
+      <h3>👥 一起吃</h3>
+      <div class="row">
+        <label for="nickInput">我的昵称</label>
+        <input id="nickInput" maxlength="12" placeholder="同事们看到的名字" autocomplete="nickname" />
+        <button class="ghost" id="btnNick">保存</button>
+      </div>
+      <p class="muted small">设了昵称后，你转到的店会出现在下面的「今天大家吃什么」里，3 公里内的同事能看到；清空昵称并保存就不再公开。</p>
+      <div class="row">
+        <button id="btnCreateRoom">发起组队转盘</button>
+        <input id="roomCodeInput" maxlength="5" placeholder="房间码" autocomplete="off" />
+        <button class="ghost" id="btnJoinRoom">加入</button>
+      </div>
+      <p class="muted small">组队：大家一起看房主转（用房主自己的次数），每人有一次否决机会，否决后免费重转。</p>
+    </section>
+
+    <section class="card board">
+      <h3>🍱 今天大家吃什么 <button class="link" id="btnBoardRefresh">刷新</button></h3>
+      <div id="boardList"><p class="muted small">定位后显示附近同事今天去哪吃</p></div>
+    </section>
+
     <p class="muted center" id="demoTip" hidden>⚠️ 当前为演示数据（服务端未配置 AMAP_KEY）</p>
   </main>
 
@@ -102,6 +124,7 @@
   </div>
 
   <div class="toast" id="toast" hidden></div>
+  <script src="/common.js"></script>
   <script src="/app.js"></script>
 </body>
 </html>

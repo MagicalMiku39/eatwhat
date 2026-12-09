@@ -55,6 +55,24 @@ button.link { background: none; color: var(--primary); padding: 4px; }
 }
 .small { font-size: 12px; }
 .filters { flex-wrap: wrap; row-gap: 6px; }
+.card h3 { margin: 0 0 10px; font-size: 16px; display: flex; align-items: center; gap: 6px; }
+.card h3 .link { margin-left: auto; font-size: 13px; font-weight: 400; }
+.team .row label { flex: none; font-size: 14px; }
+#roomCodeInput { text-transform: uppercase; letter-spacing: 2px; max-width: 110px; }
+.board .people { font-size: 13px; color: var(--fg); }
+.badge-me { display: inline-block; font-size: 11px; padding: 0 6px; margin-left: 4px; border-radius: 6px; background: var(--primary); color: #fff; vertical-align: 1px; }
+.item .btns { display: flex; gap: 6px; flex: none; }
+/* 组队房间 */
+.room-code { font-size: 22px; letter-spacing: 3px; color: var(--primary); font-variant-numeric: tabular-nums; }
+.members { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 8px; }
+.member { padding: 3px 10px; border-radius: 999px; background: var(--bg); border: 1px solid var(--line); font-size: 13px; }
+.member.me { border-color: var(--primary); }
+.member.vetoed { opacity: .55; }
+.room-actions { text-align: center; margin: 0 0 12px; }
+.events { list-style: none; padding: 0; margin: 0; font-size: 13px; color: var(--muted); }
+.events li { padding: 3px 0; }
+.events time { font-variant-numeric: tabular-nums; margin-right: 6px; }
+.copy-link { width: 100%; margin-top: 8px; font-size: 12px; }
 .filter { display: inline-flex; align-items: center; gap: 6px; }
 .result-actions { margin-top: 10px; }
 .result-actions .link { padding: 4px 0; font-size: 13px; color: var(--muted); }
@@ -101,3 +119,4 @@ button.link { background: none; color: var(--primary); padding: 4px; }
   position: fixed; bottom: 40px; left: 50%; transform: translateX(-50%); z-index: 20;
   background: rgba(0,0,0,.8); color: #fff; padding: 8px 16px; border-radius: 8px; font-size: 14px;
 }
+.push-right { margin-left: auto; }

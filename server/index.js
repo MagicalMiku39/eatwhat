@@ -8,6 +8,7 @@ import { fileURLToPath } from 'node:url';
 import * as db from './db.js';
 import { getPool, geocode, searchNearby, matchesCategory, distanceM, shuffle, CATEGORIES } from './amap.js';
 import { wgs84ToGcj02 } from './geo.js';
+import * as rooms from './rooms.js';
 import { config } from './config.js';
 import * as rl from './ratelimit.js';
 import { notify, notifyLabel } from './notify.js';
@@ -168,6 +169,71 @@ function saveWheel(device, slices) {
 
 const POI_FIELDS = ['id', 'name', 'address', 'distance', 'type', 'typecode', 'rating', 'cost', 'tel', 'lng', 'lat'];
 const pickFields = (p) => Object.fromEntries(POI_FIELDS.map((k) => [k, p[k] ?? '']));
+
+// 接口返回它表示「响应已经自己处理了」（SSE）
+const STREAM = Symbol('stream');
+
+// ---- 昵称 ----
+const NICK_MAX = 12;
+function cleanNickname(v) {
+  // 去掉控制字符和首尾空白，连续空白合成一个；只是展示用，页面上一律按纯文本显示
+  return String(v ?? '')
+    .replace(/[\u0000-\u001f\u007f-\u009f\u200b-\u200f\u2028-\u202e\u2060-\u206f\ufeff]/g, '')
+    .replace(/\s+/g, ' ')
+    .trim()
+    .slice(0, NICK_MAX);
+}
+function requireNickname(id) {
+  const nick = db.getNickname(id.device);
+  if (!nick) throw new HttpError(400, 'need_nickname', '先设置一个昵称，大家才知道你是谁');
+  return nick;
+}
+
+// ---- 今天大家吃什么 ----
+const PLAN_NEAR_M = 3000; // 只显示离自己 3 公里内的（同一个办公区的同事）
+
+function plansView(id, loc) {
+  const day = today();
+  const groups = new Map();
+  let mine = null;
+  for (const p of db.listPlans(day)) {
+    const isMe = p.device === id.device;
+    const distance = loc ? Math.round(distanceM(loc.lng, loc.lat, p.poi.lng, p.poi.lat)) : null;
+    if (!isMe && loc && distance > PLAN_NEAR_M) continue;
+    if (isMe) mine = { poiId: p.poi_id, name: p.poi.name, source: p.source };
+    let g = groups.get(p.poi_id);
+    if (!g) {
+      g = { poi: { ...pickFields(p.poi), distance: distance ?? '' }, people: [], updatedAt: 0 };
+      groups.set(p.poi_id, g);
+    }
+    g.people.push({ nickname: p.nickname, isMe, source: p.source });
+    g.updatedAt = Math.max(g.updatedAt, p.updated_at);
+  }
+  const list = [...groups.values()]
+    .sort((a, b) => b.people.length - a.people.length || b.updatedAt - a.updatedAt)
+    .slice(0, 30);
+  return { nickname: db.getNickname(id.device), mine, groups: list };
+}
+
+function locFromQuery(url) {
+  const lng = Number(url.searchParams.get('lng'));
+  const lat = Number(url.searchParams.get('lat'));
+  if (!Number.isFinite(lng) || !Number.isFinite(lat) || Math.abs(lng) > 180 || Math.abs(lat) > 90) return null;
+  return url.searchParams.get('coord') === 'wgs84' ? wgs84ToGcj02(lng, lat) : { lng, lat };
+}
+
+// ---- 组队转盘 ----
+function roomOf(params) {
+  const room = rooms.getRoom(params.code);
+  if (!room) throw new HttpError(404, 'room_not_found', '房间不存在或已经结束了');
+  return room;
+}
+
+/** 房间里一次结果确定后：记到每个（公开了昵称的）成员的「今天吃什么」 */
+function onRoomDone(room) {
+  const day = today();
+  for (const device of room.members.keys()) db.upsertPlan(day, device, room.result, 'room');
+}
 const ratingOf = (p) => Number(p.rating) || 0;
 
 /**
@@ -335,6 +401,7 @@ const LIMITS = {
   api: [180, 60e3], // 所有接口：每分钟 180 次
   amap: [30, 60e3], // 会调高德的接口（组盘/搜索/地址解析）：每分钟 30 次
   order: [20, 3600e3], // 下单：每小时 20 次
+  room: [10, 3600e3], // 发起组队：每小时 10 次
 };
 const MIN = (n) => Math.ceil(n / 60);
 
@@ -425,7 +492,89 @@ const routes = {
     const index = crypto.randomInt(w.slices.length);
     const poi = w.slices[index];
     db.logSpin({ day: ctx.day, device: id.device, ip: id.ip, source, poi });
+    db.upsertPlan(ctx.day, id.device, poi, 'spin');
     return { index, poi, source, status: publicStatus(id) };
+  },
+
+  // ---- 昵称 ----
+  'GET /api/profile': async (req, res, id) => ({ nickname: db.getNickname(id.device) }),
+
+  'POST /api/profile': async (req, res, id) => {
+    const nickname = cleanNickname((await readJson(req)).nickname);
+    db.setNickname(id.device, nickname, today());
+    return { nickname };
+  },
+
+  // ---- 今天大家吃什么 ----
+  'GET /api/plans': async (req, res, id, url) => plansView(id, locFromQuery(url)),
+
+  // 「我也去」：只能选今天榜单上已有的店
+  'POST /api/plans/join': async (req, res, id) => {
+    requireNickname(id);
+    const poiId = String((await readJson(req)).poiId || '');
+    const poi = db.planPoi(today(), poiId);
+    if (!poi) throw new HttpError(404, 'plan_not_found', '这家店不在今天的榜单上了');
+    db.upsertPlan(today(), id.device, poi, 'join');
+    return { ok: true };
+  },
+
+  'DELETE /api/plans/mine': async (req, res, id) => ({ ok: db.deletePlan(today(), id.device) }),
+
+  // ---- 组队转盘 ----
+  // 用发起人当前的位置和筛选条件组一盘（包括他的常去的店，避开他最近吃过的）
+  'POST /api/rooms': async (req, res, id) => {
+    const nickname = requireNickname(id);
+    const loc = parseLoc(await readJson(req));
+    limit('room', id.ip);
+    const w = await buildWheel(id, loc);
+    const room = rooms.createRoom({ hostDevice: id.device, nickname, slices: w.slices, loc });
+    if (!room) throw new HttpError(503, 'busy', '现在房间太多了，请稍后再试');
+    return { code: room.code };
+  },
+
+  'GET /api/rooms/:code': async (req, res, id, url, params) => rooms.viewState(roomOf(params), id.device),
+
+  // 实时推送（SSE）
+  'GET /api/rooms/:code/events': async (req, res, id, url, params) => {
+    rooms.subscribe(roomOf(params), req, res, id.device);
+    return STREAM;
+  },
+
+  'POST /api/rooms/:code/join': async (req, res, id, url, params) => {
+    const nickname = requireNickname(id);
+    const room = roomOf(params);
+    if (!rooms.join(room, id.device, nickname)) throw new HttpError(409, 'room_full', `房间最多 ${rooms.MAX_MEMBERS} 人`);
+    return rooms.viewState(room, id.device);
+  },
+
+  'POST /api/rooms/:code/leave': async (req, res, id, url, params) => {
+    rooms.leave(roomOf(params), id.device);
+    return { ok: true };
+  },
+
+  // 房主转：消耗房主自己的次数（免费或已购）
+  'POST /api/rooms/:code/spin': async (req, res, id, url, params) => {
+    const room = roomOf(params);
+    if (room.hostDevice !== id.device) throw new HttpError(403, 'not_host', '只有房主能转');
+    if (room.status === 'spinning') throw new HttpError(409, 'spinning', '正在转呢');
+    if (!room.slices.length) throw new HttpError(409, 'empty', '盘上没有店了');
+    const ctx = chanceCtx(id);
+    const source = db.consumeChance(ctx);
+    if (!source) throw new HttpError(402, 'no_chance', '房主今天的次数用完了，可以回首页扫码再转一次');
+    const poi = rooms.beginSpin(room, onRoomDone);
+    db.logSpin({ day: ctx.day, device: id.device, ip: id.ip, source, poi });
+    return rooms.viewState(room, id.device);
+  },
+
+  // 否决：每人一次，结果从盘上拿掉，免费重转
+  'POST /api/rooms/:code/veto': async (req, res, id, url, params) => {
+    const room = roomOf(params);
+    if (!rooms.canVeto(room, id.device)) throw new HttpError(409, 'cannot_veto', '现在不能否决');
+    rooms.veto(room, id.device);
+    const poi = rooms.beginSpin(room, onRoomDone);
+    const host = { day: today(), device: room.hostDevice, ip: id.ip };
+    db.logSpin({ ...host, source: 'veto', poi });
+    return rooms.viewState(room, id.device);
   },
 
   // ---- 支付 ----
@@ -540,7 +689,9 @@ const handler = async (req, res) => {
       const id = identify(req, res);
       limit('api', id.ip);
       if (AMAP_ROUTES.has(found.key)) limit('amap', id.ip);
-      return sendJson(res, 200, await found.handler(req, res, id, url, found.params));
+      const out = await found.handler(req, res, id, url, found.params);
+      if (out === STREAM) return; // SSE 等长连接：接口已经自己写响应了
+      return sendJson(res, 200, out);
     }
     if (req.method !== 'GET') throw new HttpError(405, 'method', 'Method not allowed');
     // 本地 CA 证书（只是公钥证书），供手机下载安装以消除证书警告
