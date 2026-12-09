@@ -19,34 +19,53 @@
         <input id="addrInput" placeholder="或输入地址，如：国贸大厦" />
         <button class="ghost" id="btnAddr">用此地址</button>
       </div>
-      <div class="row">
-        <label for="radius">范围</label>
-        <select id="radius">
-          <option value="500">500 米</option>
-          <option value="1000" selected>1 公里</option>
-          <option value="2000">2 公里</option>
-          <option value="3000">3 公里</option>
-        </select>
-        <label for="minRating">评分</label>
-        <select id="minRating">
-          <option value="0">不限</option>
-          <option value="3.5">3.5 分以上</option>
-          <option value="4" selected>4.0 分以上</option>
-          <option value="4.5">4.5 分以上</option>
-        </select>
+      <div class="row filters">
+        <span class="filter">
+          <label for="radius">范围</label>
+          <select id="radius">
+            <option value="500">500 米</option>
+            <option value="1000" selected>1 公里</option>
+            <option value="2000">2 公里</option>
+            <option value="3000">3 公里</option>
+          </select>
+        </span>
+        <span class="filter">
+          <label for="minRating">评分</label>
+          <select id="minRating">
+            <option value="0">不限</option>
+            <option value="3.5">3.5 分以上</option>
+            <option value="4" selected>4.0 分以上</option>
+            <option value="4.5">4.5 分以上</option>
+          </select>
+        </span>
+        <span class="filter">
+          <label for="price">人均</label>
+          <select id="price">
+            <option value="all" selected>不限</option>
+            <option value="lt30">30 元以下</option>
+            <option value="30to80">30–80 元</option>
+            <option value="gt80">80 元以上</option>
+          </select>
+        </span>
       </div>
       <div class="chips" id="chips"></div>
     </section>
 
     <details class="card fav">
       <summary>★ 常去的店 <span class="muted" id="favSummary"></span></summary>
-      <p class="muted small">加了常去的店后，转盘 = 范围内的常去店 + 同样数量的随机店（随机的店受评分筛选，常去的店不受）。</p>
+      <p class="muted small">加了常去的店后，转盘 = 范围内的常去店 + 同样数量的随机店（随机的店受评分、人均筛选，常去的店不受）。</p>
       <div id="favList"><p class="muted small">定位后显示</p></div>
       <div class="row fav-search">
         <input id="favInput" placeholder="在当前范围内搜店名，如：海底捞" />
         <button class="ghost" id="btnFavSearch">搜索</button>
       </div>
       <div id="favResults"></div>
+    </details>
+
+    <details class="card fav" id="blockedBox" hidden>
+      <summary>🚫 不想吃的店 <span class="muted" id="blockedSummary"></span></summary>
+      <p class="muted small">这些店不会再被随机到。点「恢复」可以撤销。</p>
+      <div id="blockedList"></div>
     </details>
 
     <section class="wheel-wrap">

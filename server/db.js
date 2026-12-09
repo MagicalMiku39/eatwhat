@@ -30,6 +30,11 @@ db.exec(`
     id INTEGER PRIMARY KEY AUTOINCREMENT, day TEXT, device TEXT, ip TEXT,
     source TEXT, poi_id TEXT, poi_name TEXT, created_at INTEGER
   );
+  CREATE TABLE IF NOT EXISTS blocked (
+    device TEXT NOT NULL, poi_id TEXT NOT NULL, name TEXT NOT NULL, created_at INTEGER NOT NULL,
+    PRIMARY KEY (device, poi_id)
+  );
+  CREATE INDEX IF NOT EXISTS idx_spin_logs_device ON spin_logs (device, day);
 `);
 
 // 旧库迁移：补上新加的列
@@ -94,6 +99,14 @@ const q = {
     'INSERT INTO favorites (device, poi_id, data, created_at) VALUES (?, ?, ?, ?) ON CONFLICT(device, poi_id) DO UPDATE SET data = excluded.data'
   ),
   favDel: db.prepare('DELETE FROM favorites WHERE device = ? AND poi_id = ?'),
+  recentSpun: db.prepare('SELECT DISTINCT poi_id FROM spin_logs WHERE device = ? AND day >= ?'),
+  spunName: db.prepare('SELECT poi_name FROM spin_logs WHERE device = ? AND poi_id = ? LIMIT 1'),
+  blockList: db.prepare('SELECT poi_id AS id, name FROM blocked WHERE device = ? ORDER BY created_at DESC'),
+  blockCount: db.prepare('SELECT COUNT(*) AS n FROM blocked WHERE device = ?'),
+  blockAdd: db.prepare(
+    'INSERT INTO blocked (device, poi_id, name, created_at) VALUES (?, ?, ?, ?) ON CONFLICT(device, poi_id) DO NOTHING'
+  ),
+  blockDel: db.prepare('DELETE FROM blocked WHERE device = ? AND poi_id = ?'),
   insLog: db.prepare(
     'INSERT INTO spin_logs (day, device, ip, source, poi_id, poi_name, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)'
   ),
@@ -216,3 +229,26 @@ export function addFavorite(device, poi) {
 }
 
 export const removeFavorite = (device, poiId) => q.favDel.run(device, poiId).changes > 0;
+
+// ---- 最近转到过的店 / 不想吃的店（按设备）----
+/** sinceDay（含）以来这台设备转到过的店 id */
+export const recentSpunIds = (device, sinceDay) => new Set(q.recentSpun.all(device, sinceDay).map((r) => r.poi_id));
+
+export const BLOCK_LIMIT = 100;
+export const listBlocked = (device) => q.blockList.all(device);
+
+/**
+ * 拉黑一家店。只能拉黑自己转到过的店（店名从转盘记录里取，不信任前端）。
+ * 返回 'ok' | 'not_spun' | 'full'
+ */
+export function addBlocked(device, poiId) {
+  return tx(() => {
+    const row = q.spunName.get(device, poiId);
+    if (!row) return 'not_spun';
+    if (q.blockCount.get(device).n >= BLOCK_LIMIT) return 'full';
+    q.blockAdd.run(device, poiId, row.poi_name, Date.now());
+    return 'ok';
+  });
+}
+
+export const removeBlocked = (device, poiId) => q.blockDel.run(device, poiId).changes > 0;

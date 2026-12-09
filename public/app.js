@@ -13,6 +13,7 @@
     spinning: false,
     wheelLoading: false, // 正在组新的一盘：这期间不能转，否则会用旧盘抽、新盘显示
     reloadAfterSpin: false, // 转动中改了筛选/常去的店，转完后补一次加载
+    wheelStale: false, // 刚转完：下次转之前先换一盘（避开刚转到的店）
     status: null,
     order: null,
   };
@@ -183,6 +184,7 @@
     radius: Number($('radius').value),
     category: state.category,
     minRating: Number($('minRating').value),
+    price: $('price').value,
   });
 
   // 组一盘（服务端决定盘面）。连续切换筛选时只认最后一次的结果
@@ -202,8 +204,10 @@
       if (seq !== wheelSeq) return;
       state.wheelId = data.wheelId;
       state.slices = data.slices;
+      state.wheelStale = false;
       renderWheelInfo(data);
       renderFavorites(data.favorites);
+      renderBlocked(data.blocked || []);
     } catch (e) {
       if (seq !== wheelSeq) return;
       state.wheelId = null;
@@ -223,15 +227,61 @@
 
   function renderWheelInfo(d) {
     const rating = Number($('minRating').value);
+    const conds = [rating && `${rating} 分以上`, $('price').value !== 'all' && `人均 ${$('price').selectedOptions[0].text}`]
+      .filter(Boolean)
+      .join('、');
     let text;
     if (d.favCount) {
       text = `常去 ${d.favCount} 家 + 随机 ${d.randomCount} 家`;
       if (d.randomCount < d.favCount) text += `（符合条件的随机店只有 ${d.randomCount} 家）`;
     } else {
-      text = `从附近 ${d.candidateTotal} 家${rating ? ` ${rating} 分以上` : ''}的店里随机 ${d.randomCount} 家`;
+      text = `从附近 ${d.candidateTotal} 家店${conds ? `（${conds}）` : ''}里随机 ${d.randomCount} 家`;
     }
+    if (d.excludedRecent) text += `，已避开最近 ${d.recentDays} 天转到过的 ${d.excludedRecent} 家`;
+    else if (d.recentRelaxed) text += '（附近的店太少，没有避开最近转到过的）';
     $('wheelInfo').textContent = text;
     $('btnReshuffle').hidden = d.candidateTotal <= d.randomCount; // 没有更多可换时隐藏
+  }
+
+  // ---------- 不想吃的店 ----------
+  function renderBlocked(list) {
+    $('blockedBox').hidden = !list.length;
+    $('blockedSummary').textContent = list.length ? `${list.length} 家` : '';
+    const box = $('blockedList');
+    box.textContent = '';
+    for (const b of list) {
+      const undo = el('button', { className: 'link', textContent: '恢复' });
+      undo.onclick = () => unblock(b.id, b.name);
+      box.append(
+        el('div', { className: 'item' }, [
+          el('div', { className: 'item-main' }, [el('div', { className: 'item-name', textContent: b.name })]),
+          undo,
+        ])
+      );
+    }
+  }
+
+  async function block(p, btn) {
+    btn.disabled = true;
+    try {
+      await api('POST', '/api/blocked', { poiId: p.id });
+      btn.textContent = '已设为不想吃，以后不会再转到它';
+      toast(`以后不会再转到「${clip(p.name, 12)}」`);
+      loadWheel();
+    } catch (e) {
+      btn.disabled = false;
+      toast(e.message);
+    }
+  }
+
+  async function unblock(id, name) {
+    try {
+      await api('DELETE', '/api/blocked/' + encodeURIComponent(id));
+      toast(`已恢复「${clip(name, 12)}」`);
+      loadWheel();
+    } catch (e) {
+      toast(e.message);
+    }
   }
 
   // ---------- 常去的店 ----------
@@ -418,6 +468,11 @@
       }
       box.append(el('p', { className: 'muted small nav-tip', textContent: '用高德地图导航：' }), nav);
     }
+    if (!p.fav) {
+      const no = el('button', { className: 'link', textContent: '🚫 不想吃这家，以后别转到它' });
+      no.onclick = () => block(p, no);
+      box.append(el('div', { className: 'result-actions' }, [no]));
+    }
     box.hidden = false;
   }
 
@@ -470,6 +525,11 @@
     if (state.spinning) return;
     if (!state.loc) return toast('请先定位或输入地址');
     if (state.wheelLoading) return toast('转盘还在加载，稍等一下');
+    // 上一次转完后，先换一盘再转：避开刚转到的店（最近转到过的会被服务端排除）
+    if (state.wheelStale) {
+      state.wheelStale = false;
+      await loadWheel();
+    }
     if (!state.slices.length || !state.wheelId) return toast('附近没有可转的餐厅');
     state.spinning = true;
     $('btnSpin').disabled = true;
@@ -478,6 +538,7 @@
       const r = await api('POST', '/api/spin', { wheelId: state.wheelId });
       await animateTo(r.index);
       showResult(r.poi);
+      state.wheelStale = true;
       state.status = r.status;
       renderStatus();
     } catch (e) {
@@ -631,6 +692,7 @@
 
     $('radius').onchange = loadWheel;
     $('minRating').onchange = loadWheel;
+    $('price').onchange = loadWheel;
     $('btnReshuffle').onclick = loadWheel;
     $('btnFavSearch').onclick = searchFavorites;
     onEnter($('favInput'), searchFavorites);

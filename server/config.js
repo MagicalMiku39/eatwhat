@@ -15,4 +15,12 @@ export const config = {
   adminToken: (env.ADMIN_TOKEN || '').trim(),
   orderAmount: env.ORDER_AMOUNT || '1.00',
   trustProxy: env.TRUST_PROXY === '1',
+  // 最近 N 天（含今天）转到过的店不再进随机部分；0 = 不排除
+  excludeRecentDays: env.EXCLUDE_RECENT_DAYS === undefined || env.EXCLUDE_RECENT_DAYS === '' ? 3 : Math.max(0, Number(env.EXCLUDE_RECENT_DAYS) || 0),
+  // 用户点了「我已付款」后推送到群机器人（企业微信 / 钉钉 / 飞书）；留空不推送
+  notifyWebhook: (env.NOTIFY_WEBHOOK || '').trim(),
+  notifySecret: (env.NOTIFY_SECRET || '').trim(), // 钉钉 / 飞书「加签」密钥，没开加签就留空
+  notifyType: ['wecom', 'dingtalk', 'feishu'].includes(env.NOTIFY_TYPE) ? env.NOTIFY_TYPE : 'auto',
+  // 对外访问地址（用于通知里的后台链接），如 https://eat.example.com；留空则通知里不带链接
+  publicUrl: (env.PUBLIC_URL || '').trim().replace(/\/+$/, ''),
 };

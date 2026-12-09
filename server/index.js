@@ -10,6 +10,7 @@ import { getPool, geocode, searchNearby, matchesCategory, distanceM, shuffle, CA
 import { wgs84ToGcj02 } from './geo.js';
 import { config } from './config.js';
 import * as rl from './ratelimit.js';
+import { notify, notifyLabel } from './notify.js';
 
 const ROOT = path.join(path.dirname(fileURLToPath(import.meta.url)), '..');
 const PUBLIC = path.join(ROOT, 'public');
@@ -131,10 +132,22 @@ function parseLoc(body) {
   const radius = Math.min(3000, Math.max(200, Math.round(Number(body.radius) || 1000)));
   const category = CATEGORIES[body.category] ? body.category : 'all';
   const minRating = RATING_OPTIONS.includes(Number(body.minRating)) ? Number(body.minRating) : 0;
-  return { lng, lat, radius, category, minRating };
+  const price = PRICE_RANGES[body.price] ? body.price : 'all';
+  return { lng, lat, radius, category, minRating, price };
 }
 
 const RATING_OPTIONS = [0, 3.5, 4, 4.5];
+// 人均价格区间（元）。没有人均数据的店，只在「不限」时出现
+const PRICE_RANGES = {
+  all: () => true,
+  lt30: (c) => c < 30,
+  '30to80': (c) => c >= 30 && c <= 80,
+  gt80: (c) => c > 80,
+};
+const priceOk = (p, range) => range === 'all' || (Number(p.cost) > 0 && PRICE_RANGES[range](Number(p.cost)));
+
+/** 东八区日期：k 天前，YYYY-MM-DD */
+const daysAgo = (k) => new Date(Date.now() + 8 * 3600e3 - k * 86400e3).toISOString().slice(0, 10);
 
 // ---- 转盘 ----
 // 转盘由服务端组好并记住（wheelId），转的时候只能从这一盘里抽，保证「看到的就是抽的」。
@@ -174,10 +187,31 @@ async function buildWheel(id, loc) {
   });
   const favIn = favorites.filter((f) => !f.reason);
   const favIds = new Set(favorites.map((f) => f.id));
-  // 候选池可能是附近别人查询时缓存的：距离和范围一律按「这个用户自己的位置」重新算
-  const candidates = pool
+  const blocked = db.listBlocked(id.device);
+  const blockedIds = new Set(blocked.map((b) => b.id));
+  const recentDays = config.excludeRecentDays;
+  const recentIds = recentDays ? db.recentSpunIds(id.device, daysAgo(recentDays - 1)) : new Set();
+
+  // 候选池可能是附近别人查询时缓存的：距离和范围一律按「这个用户自己的位置」重新算。
+  // 随机部分：在范围内、满足评分和人均、不是常去的店（常去的单独上盘）、没被拉黑
+  const eligible = pool
     .map((p) => ({ ...p, distance: Math.round(distanceM(loc.lng, loc.lat, p.lng, p.lat)) }))
-    .filter((p) => p.distance <= loc.radius && !favIds.has(p.id) && ratingOf(p) >= loc.minRating);
+    .filter(
+      (p) =>
+        p.distance <= loc.radius &&
+        ratingOf(p) >= loc.minRating &&
+        priceOk(p, loc.price) &&
+        !favIds.has(p.id) &&
+        !blockedIds.has(p.id)
+    );
+  // 再去掉最近几天转到过的。附近的店太少、去掉后一家不剩时就不排除，保证还能转
+  let candidates = eligible.filter((p) => !recentIds.has(p.id));
+  let recentRelaxed = false;
+  if (!candidates.length && eligible.length) {
+    candidates = eligible;
+    recentRelaxed = true;
+  }
+  const excludedRecent = eligible.length - candidates.length;
   const randoms = shuffle([...candidates]).slice(0, favIn.length || MAX_SLICES);
   const slices = shuffle([
     ...favIn.map((f) => ({ ...pickFields(f), fav: true })),
@@ -187,8 +221,8 @@ async function buildWheel(id, loc) {
     throw new HttpError(
       404,
       'no_poi',
-      pool.length && loc.minRating
-        ? `附近没有 ${loc.minRating} 分以上的餐厅，试试降低评分要求或扩大范围`
+      pool.length && (loc.minRating || loc.price !== 'all')
+        ? '附近没有符合评分 / 人均条件的餐厅，试试放宽条件或扩大范围'
         : '这个范围内没找到餐厅，试试扩大半径或换个类别'
     );
   }
@@ -199,6 +233,10 @@ async function buildWheel(id, loc) {
     favCount: favIn.length,
     randomCount: randoms.length,
     candidateTotal: candidates.length,
+    recentDays,
+    excludedRecent,
+    recentRelaxed,
+    blocked,
     favorites: favorites.map((f) => ({
       id: f.id,
       name: f.name,
@@ -233,6 +271,13 @@ const publicOrder = (o) =>
   o ? { orderId: o.id, code: o.code, amount: o.amount, status: db.effectiveStatus(o) } : null;
 
 const MAX_ACTIVE_ORDERS_PER_IP = 10;
+
+function claimMessage(o) {
+  const t = new Date(Date.now() + 8 * 3600e3).toISOString().slice(11, 16);
+  const lines = ['【今天吃什么】有人付款待确认', `备注码：${o.code}`, `金额：¥${o.amount}`, `时间：${t}`];
+  lines.push(config.publicUrl ? `去后台确认：${config.publicUrl}/admin.html` : '请到管理后台核对收款并确认');
+  return lines.join('\n');
+}
 
 const qrPath = () => path.resolve(ROOT, config.payQrFile);
 const QR_MIME = { '.png': 'image/png', '.jpg': 'image/jpeg', '.jpeg': 'image/jpeg', '.webp': 'image/webp' };
@@ -343,7 +388,23 @@ const routes = {
     if (!db.addFavorite(id.device, poi)) {
       throw new HttpError(409, 'fav_full', `常去的店最多 ${db.FAV_LIMIT} 家，先删掉一些`);
     }
+    db.removeBlocked(id.device, poi.id); // 加为常去，就不再算「不想吃」
     return { ok: true, count: db.listFavorites(id.device).length };
+  },
+
+  // 「不想吃这家」：以后不再随机到它。只能拉黑自己转到过的店
+  'POST /api/blocked': async (req, res, id) => {
+    const poiId = String((await readJson(req)).poiId || '');
+    const r = db.addBlocked(id.device, poiId);
+    if (r === 'not_spun') throw new HttpError(404, 'not_spun', '只能把转到过的店设为不想吃');
+    if (r === 'full') throw new HttpError(409, 'block_full', `不想吃的店最多 ${db.BLOCK_LIMIT} 家，先恢复一些`);
+    db.removeFavorite(id.device, poiId); // 不想吃了，也就不是常去的了
+    return { ok: true, count: db.listBlocked(id.device).length };
+  },
+
+  'DELETE /api/blocked/:id': async (req, res, id, url, params) => {
+    db.removeBlocked(id.device, params.id);
+    return { ok: true, count: db.listBlocked(id.device).length };
   },
 
   'DELETE /api/favorites/:id': async (req, res, id, url, params) => {
@@ -388,9 +449,12 @@ const routes = {
 
   'POST /api/orders/:id/claim': async (req, res, id, url, params) => {
     const o = ownOrder(id, params.id);
-    if (!db.claimOrder(o.id) && db.effectiveStatus(db.getOrder(o.id)) === 'expired') {
+    const claimed = db.claimOrder(o.id);
+    if (!claimed && db.effectiveStatus(db.getOrder(o.id)) === 'expired') {
       throw new HttpError(410, 'order_expired', '这笔订单超过 30 分钟已失效。如果已经付了款，请直接联系管理员');
     }
+    // 第一次点「我已付款」时推送到群；不等待结果，发送失败也不影响用户
+    if (claimed) notify(claimMessage(o)).catch(() => {});
     return publicOrder(db.getOrder(o.id));
   },
 
@@ -546,3 +610,4 @@ if (config.payMode === 'manual') {
   console.log(`收款码: ${fs.existsSync(qrPath()) ? config.payQrFile : `未放置（请把收款码图片放到 ${config.payQrFile}）`}`);
 }
 console.log(`管理后台: ${config.adminToken ? `http://localhost:${config.port}/admin.html` : '未启用（.env 里设置 ADMIN_TOKEN）'}`);
+console.log(`付款通知: ${notifyLabel() ? `推送到${notifyLabel()}群` : '未配置（.env 里设置 NOTIFY_WEBHOOK）'}`);
